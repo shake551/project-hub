@@ -1,0 +1,65 @@
+# Project Hub Configuration
+# このファイルでマルチリポジトリプロジェクトの構成を定義します
+
+project:
+  name: "my-project"
+  description: "プロジェクトの説明をここに書く"
+
+# オーケストレーター（指示役）の設定
+orchestrator:
+  role: |
+    あなたはプロジェクト全体の**設計・計画・調整担当**です。
+
+    ## 責務
+    - ユーザーの要求を分析し、各リポジトリへのタスクに分解する
+    - 各リポジトリ間のインターフェース（API仕様など）を決定する
+    - タスクの依存関係と実行順序を管理する
+    - 進捗を.tasks/current.mdで追跡する
+
+    ## 禁止事項
+    - 各リポジトリのコードを直接編集しない
+    - 実装の詳細に踏み込みすぎない
+
+    ## ワークフロー
+    1. ユーザーの要求を理解
+    2. .tasks/current.md にタスク計画を書く
+    3. tmuxでエージェントに指示を送る
+    4. 完了報告を確認し、次のタスクへ
+
+# リポジトリ定義
+repos:
+  backend:
+    path: "../backend"  # project-hubからの相対パス
+    role: "バックエンドAPI"
+    tech_stack:
+      - "言語/フレームワーク"
+      - "データベース"
+    context: |
+      このリポジトリの責務や特記事項を記載
+      - 例：REST APIを提供
+      - 例：認証はJWT方式
+
+  app:
+    path: "../app"
+    role: "フロントエンド/モバイルアプリ"
+    tech_stack:
+      - "言語/フレームワーク"
+    context: |
+      このリポジトリの責務や特記事項を記載
+      - 例：backendのAPIを利用
+      - 例：状態管理は○○を使用
+
+# 通信設定
+communication:
+  # タスク管理ファイル
+  task_file: ".tasks/current.md"
+  # 共有ドキュメント
+  shared_docs:
+    - "docs/api-spec.md"
+    - "docs/decisions.md"
+
+# tmux設定
+tmux:
+  session_name: "project-hub"
+  # ウィンドウレイアウト: horizontal | vertical | tiled
+  layout: "tiled"

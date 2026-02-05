@@ -1,0 +1,8 @@
+# タスク履歴（大きくなりがちなので除外可）
+# .tasks/history/
+
+# ローカル設定のオーバーライド
+hub.local.yaml
+
+# OS
+.DS_Store
