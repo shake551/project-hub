@@ -452,6 +452,30 @@ EOF
 EOF
     fi
 
+    # 各ワーカーリポジトリに報告用スキルを作成
+    log_info "ワーカーリポジトリに /report スキルを作成中..."
+    for repo in $REPOS; do
+        local cmd_dir="$PROJECT_DIR/$repo/.claude/commands"
+        mkdir -p "$cmd_dir"
+
+        if [ ! -f "$cmd_dir/report.md" ]; then
+            cat > "$cmd_dir/report.md" << SKILLMD
+# /report - オーケストレーターへ報告
+
+Bashで実行:
+\`\`\`bash
+tmux send-keys -t $PROJECT_NAME:all.0 '【\$ARGUMENTS】$repo: 内容'; tmux send-keys -t $PROJECT_NAME:all.0 Enter
+\`\`\`
+
+例: \`/report 受領\` → \`【受領】$repo: 内容\` を送信
+例: \`/report 完了\` → \`【完了】$repo: 内容\` を送信
+SKILLMD
+            log_success "$repo に /report スキルを作成"
+        else
+            log_info "$repo は既に /report スキルあり（スキップ）"
+        fi
+    done
+
     # スクリプトへのシンボリックリンク作成
     SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
     log_info "CLIを作成中..."

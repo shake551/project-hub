@@ -193,8 +193,8 @@ start_tmux_session() {
 
     pane_count=1
     for repo_name in "${REPOS[@]}"; do
-        # 短い初期メッセージ（報告コマンドは短縮形で記載）
-        local init_msg="${repo_name}担当。報告時Bash: tmux send-keys -t ${SESSION_NAME}:all.0 'MSG'; tmux send-keys -t ${SESSION_NAME}:all.0 Enter"
+        # 短い初期メッセージ（スキルで報告）
+        local init_msg="${repo_name}担当。報告は /report 受領 または /report 完了 で。"
         tmux send-keys -t "$SESSION_NAME:all.$pane_count" "$init_msg"
         sleep 0.2
         tmux send-keys -t "$SESSION_NAME:all.$pane_count" Enter
