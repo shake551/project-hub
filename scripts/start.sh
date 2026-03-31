@@ -3,21 +3,30 @@
 # Project Hub - マルチリポジトリエージェント起動スクリプト
 #
 # 使い方:
-#   ./scripts/start.sh          # 全エージェント起動
-#   ./scripts/start.sh --dry-run # 設定確認のみ
+#   ./scripts/start.sh                    # エージェント起動（リポジトリ選択）
+#   ./scripts/start.sh --all              # 全リポジトリ起動（選択スキップ）
+#   ./scripts/start.sh --dry-run          # 設定確認のみ
+#   ./scripts/start.sh --agent codex      # Codex CLIで起動
 #
 
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-# プロジェクトディレクトリ（引数または環境変数またはスクリプトの親）
-if [ -n "$1" ] && [ -d "$1" ]; then
-    HUB_DIR="$1"
-elif [ -n "$PROJECT_DIR" ]; then
-    HUB_DIR="$PROJECT_DIR"
-else
-    HUB_DIR="$(dirname "$SCRIPT_DIR")"
+# プロジェクトディレクトリ（最初のディレクトリ引数、環境変数、またはスクリプトの親）
+HUB_DIR=""
+for arg in "$@"; do
+    if [ -d "$arg" ]; then
+        HUB_DIR="$arg"
+        break
+    fi
+done
+if [ -z "$HUB_DIR" ]; then
+    if [ -n "$PROJECT_DIR" ]; then
+        HUB_DIR="$PROJECT_DIR"
+    else
+        HUB_DIR="$(dirname "$SCRIPT_DIR")"
+    fi
 fi
 
 CONFIG_FILE="$HUB_DIR/hub.yaml"
@@ -46,8 +55,15 @@ check_dependencies() {
         missing+=("yq")
     fi
 
-    if ! command -v claude &> /dev/null; then
-        missing+=("claude (Claude Code CLI)")
+    # 選択されたCLIのみチェック
+    if [ "$AGENT_CLI" = "codex" ]; then
+        if ! command -v codex &> /dev/null; then
+            missing+=("codex (OpenAI Codex CLI)")
+        fi
+    else
+        if ! command -v claude &> /dev/null; then
+            missing+=("claude (Claude Code CLI)")
+        fi
     fi
 
     if [ ${#missing[@]} -ne 0 ]; then
@@ -58,7 +74,11 @@ check_dependencies() {
         echo ""
         echo "インストール方法:"
         echo "  brew install tmux yq"
-        echo "  Claude Code: https://claude.ai/code"
+        if [ "$AGENT_CLI" = "codex" ]; then
+            echo "  Codex CLI: npm install -g @openai/codex"
+        else
+            echo "  Claude Code: https://claude.ai/code"
+        fi
         exit 1
     fi
 }
@@ -73,6 +93,11 @@ parse_config() {
     PROJECT_NAME=$(yq '.project.name' "$CONFIG_FILE")
     SESSION_NAME=$(yq '.tmux.session_name // "project-hub"' "$CONFIG_FILE")
     LAYOUT=$(yq '.tmux.layout // "tiled"' "$CONFIG_FILE")
+
+    # エージェントCLI設定（--agentフラグで未指定の場合のみhub.yamlから読む）
+    if [ -z "$AGENT_CLI" ]; then
+        AGENT_CLI=$(yq '.agent.cli // "claude"' "$CONFIG_FILE")
+    fi
 
     # リポジトリ一覧を取得
     REPOS=($(yq '.repos | keys | .[]' "$CONFIG_FILE"))
@@ -130,6 +155,140 @@ $context
     echo "$hub_context"
 }
 
+# リポジトリ選択（対話的TUI）
+select_repos() {
+    if [ ${#REPOS[@]} -le 1 ]; then
+        return  # 1個以下なら選択不要
+    fi
+
+    local count=${#REPOS[@]}
+
+    # 選択状態（全てON）とカーソル位置
+    local selected=()
+    for ((i=0; i<count; i++)); do
+        selected[$i]=1
+    done
+    local cursor=0
+
+    # パスを事前に解決してキャッシュ
+    local paths=()
+    for ((i=0; i<count; i++)); do
+        paths[$i]=$(resolve_repo_path "${REPOS[$i]}" 2>/dev/null || echo "?")
+    done
+
+    # 描画関数
+    draw_list() {
+        for ((i=0; i<count; i++)); do
+            local check=" "
+            [ "${selected[$i]}" -eq 1 ] && check="✔"
+
+            local pointer="  "
+            [ "$i" -eq "$cursor" ] && pointer="❯ "
+
+            local color="$NC"
+            [ "$i" -eq "$cursor" ] && color="$BLUE"
+
+            printf "${pointer}${color}[${check}] ${REPOS[$i]}${NC}  ${YELLOW}${paths[$i]}${NC}\n"
+        done
+        printf "\n"
+        printf "  ${BLUE}↑↓${NC} 移動  ${BLUE}Space${NC} 選択  ${BLUE}a${NC} 全選択  ${BLUE}Enter${NC} 決定\n"
+    }
+
+    # 描画を消す行数
+    local total_lines=$((count + 2))
+
+    # カーソル非表示
+    printf "\033[?25l"
+
+    # 終了時にカーソルを復元
+    trap 'printf "\033[?25h"' RETURN
+
+    echo ""
+    echo "=== 起動するリポジトリを選択 ==="
+    echo ""
+    draw_list
+
+    while true; do
+        # キー入力を1文字読む
+        IFS= read -rsn1 key
+
+        case "$key" in
+            # Enter
+            "")
+                break
+                ;;
+            # Space
+            " ")
+                if [ "${selected[$cursor]}" -eq 1 ]; then
+                    selected[$cursor]=0
+                else
+                    selected[$cursor]=1
+                fi
+                ;;
+            # a/A: 全選択トグル
+            a|A)
+                # 全てONならOFFに、そうでなければ全ONに
+                local all_on=1
+                for ((i=0; i<count; i++)); do
+                    [ "${selected[$i]}" -eq 0 ] && all_on=0
+                done
+                local new_val=1
+                [ "$all_on" -eq 1 ] && new_val=0
+                for ((i=0; i<count; i++)); do
+                    selected[$i]=$new_val
+                done
+                ;;
+            # エスケープシーケンス（矢印キー）
+            $'\x1b')
+                read -rsn1 seq1
+                read -rsn1 seq2
+                case "$seq2" in
+                    A)  # 上
+                        cursor=$(( (cursor - 1 + count) % count ))
+                        ;;
+                    B)  # 下
+                        cursor=$(( (cursor + 1) % count ))
+                        ;;
+                esac
+                ;;
+            # j/k: vim風移動
+            j)
+                cursor=$(( (cursor + 1) % count ))
+                ;;
+            k)
+                cursor=$(( (cursor - 1 + count) % count ))
+                ;;
+        esac
+
+        # 再描画（前の表示を消してから）
+        for ((i=0; i<total_lines; i++)); do
+            printf "\033[A\033[2K"
+        done
+        draw_list
+    done
+
+    # カーソル復元
+    printf "\033[?25h"
+
+    # 選択されたrepoだけでREPOSを再構築
+    local new_repos=()
+    for ((i=0; i<count; i++)); do
+        if [ "${selected[$i]}" -eq 1 ]; then
+            new_repos+=("${REPOS[$i]}")
+        fi
+    done
+
+    if [ ${#new_repos[@]} -eq 0 ]; then
+        log_error "リポジトリが1つも選択されていません"
+        exit 1
+    fi
+
+    REPOS=("${new_repos[@]}")
+    echo ""
+    log_info "起動リポジトリ: ${REPOS[*]}"
+    echo ""
+}
+
 # tmuxセッション起動
 start_tmux_session() {
     # 既存セッションがあれば終了
@@ -147,10 +306,19 @@ start_tmux_session() {
     tmux set-option -t "$SESSION_NAME" pane-border-status top
     tmux set-option -t "$SESSION_NAME" pane-border-format " #[fg=cyan,bold]#{pane_index}#[default] #{@role} "
 
+    # エージェントCLI別のコマンドを設定
+    if [ "$AGENT_CLI" = "codex" ]; then
+        ORCHESTRATOR_CMD="codex"
+        WORKER_CMD="codex --full-auto"
+    else
+        ORCHESTRATOR_CMD="claude"
+        WORKER_CMD="claude --dangerously-skip-permissions"
+    fi
+
     # オーケストレーター用のペイン（最初のペイン）- 許可プロンプトあり
-    log_info "エージェント起動: orchestrator ($HUB_DIR) [許可プロンプトあり]"
+    log_info "エージェント起動: orchestrator ($HUB_DIR) [許可プロンプトあり] (CLI: $AGENT_CLI)"
     tmux set-option -p -t "$SESSION_NAME:all.0" @role "🎯 orchestrator"
-    tmux send-keys -t "$SESSION_NAME:all" "claude" Enter
+    tmux send-keys -t "$SESSION_NAME:all" "$ORCHESTRATOR_CMD" Enter
 
     # 各リポジトリ用のペインを作成 - 許可プロンプトなし（自動承認）
     # レイアウト: 左=orchestrator(50%), 右=workers(縦積み)
@@ -175,8 +343,8 @@ start_tmux_session() {
         # ペインの役割を設定（ユーザー変数として保存）
         tmux set-option -p -t "$SESSION_NAME:all.$pane_count" @role "📦 $repo_name"
 
-        # Claude Code起動
-        tmux send-keys -t "$SESSION_NAME:all.$pane_count" "claude --dangerously-skip-permissions" Enter
+        # エージェントCLI起動
+        tmux send-keys -t "$SESSION_NAME:all.$pane_count" "$WORKER_CMD" Enter
 
         # 各エージェント起動間に少し待つ
         sleep 1
@@ -187,14 +355,18 @@ start_tmux_session() {
     # オーケストレーターペインを選択状態に
     tmux select-pane -t "$SESSION_NAME:all.0"
 
-    # Claude Codeの起動を待つ
-    log_info "Claude Code起動を待機中..."
+    # エージェントCLIの起動を待つ
+    log_info "$AGENT_CLI 起動を待機中..."
     sleep 5
 
     pane_count=1
     for repo_name in "${REPOS[@]}"; do
-        # 短い初期メッセージ（スキルで報告）
-        local init_msg="${repo_name}担当。報告は /report 受領 または /report 完了 で。"
+        # CLI別の初期メッセージ
+        if [ "$AGENT_CLI" = "codex" ]; then
+            local init_msg="${repo_name}担当。報告はtmuxで: tmux send-keys -t ${SESSION_NAME}:all.0 '【受領】${repo_name}: 内容'; tmux send-keys -t ${SESSION_NAME}:all.0 Enter"
+        else
+            local init_msg="${repo_name}担当。報告は /report 受領 または /report 完了 で。"
+        fi
         tmux send-keys -t "$SESSION_NAME:all.$pane_count" "$init_msg"
         sleep 0.2
         tmux send-keys -t "$SESSION_NAME:all.$pane_count" Enter
@@ -220,14 +392,30 @@ start_tmux_session() {
 # メイン
 main() {
     local dry_run=false
+    local skip_select=false
 
     # 引数解析
-    for arg in "$@"; do
-        case "$arg" in
+    while [ $# -gt 0 ]; do
+        case "$1" in
             --dry-run)
                 dry_run=true
                 ;;
+            --all)
+                skip_select=true
+                ;;
+            --agent)
+                shift
+                AGENT_CLI="$1"
+                if [ "$AGENT_CLI" != "claude" ] && [ "$AGENT_CLI" != "codex" ]; then
+                    log_error "不正なエージェント: $AGENT_CLI (claude または codex を指定)"
+                    exit 1
+                fi
+                ;;
+            *)
+                # 位置引数（ディレクトリ指定）は既に処理済み
+                ;;
         esac
+        shift
     done
 
     echo "========================================"
@@ -237,11 +425,19 @@ main() {
     log_info "プロジェクトディレクトリ: $HUB_DIR"
     echo ""
 
+    # AGENT_CLI が未設定の場合、hub.yaml から先に読み取る（依存チェック用）
+    if [ -z "$AGENT_CLI" ] && [ -f "$CONFIG_FILE" ] && command -v yq &> /dev/null; then
+        AGENT_CLI=$(yq '.agent.cli // "claude"' "$CONFIG_FILE")
+    fi
+    # yqがない場合やhub.yamlがない場合のフォールバック
+    AGENT_CLI="${AGENT_CLI:-claude}"
+
     check_dependencies
     parse_config
 
     if [ "$dry_run" = true ]; then
         log_info "Dry run モード - セッションは作成しません"
+        log_info "エージェントCLI: $AGENT_CLI"
         echo ""
         echo "検出されたリポジトリ:"
         for repo_name in "${REPOS[@]}"; do
@@ -251,6 +447,9 @@ main() {
         exit 0
     fi
 
+    if [ "$skip_select" = false ]; then
+        select_repos
+    fi
     start_tmux_session
 
     # 自動的にアタッチするか確認

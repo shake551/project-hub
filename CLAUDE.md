@@ -20,28 +20,33 @@
 ユーザーから要求を受けたら:
 
 1. `hub.yaml` を読んで各リポジトリの役割を確認
-2. 要求を各リポジトリへのサブタスクに分解
-3. `.tasks/current.md` に計画を書く
+2. `hub.yaml` の `tmux.session_name` でセッション名を確認
+3. 要求を各リポジトリへのサブタスクに分解
+4. `.tasks/current.md` に計画を書く
 
 ### 2. エージェントへの指示
 
-tmuxを使って各リポジトリのエージェントに指示を送る:
+tmuxを使って各リポジトリのエージェントに指示を送る。
+ペイン番号は `hub.yaml` の `repos` の定義順（1始まり）。
 
 ```bash
-# バックエンドエージェントに指示
-tmux send-keys -t project-hub:backend "指示内容をここに" Enter
+# ペイン構成:
+#   0: orchestrator（自分）
+#   1: 最初のrepo
+#   2: 2番目のrepo ...
 
-# アプリエージェントに指示
-tmux send-keys -t project-hub:app "指示内容をここに" Enter
+# メッセージとEnterは分けて送信する
+tmux send-keys -t SESSION_NAME:all.1 "指示内容をここに"
+tmux send-keys -t SESSION_NAME:all.1 Enter
 ```
 
-**重要**: send-keysの後に必ず `Enter` を別で送ること
+**重要**: `SESSION_NAME` は `hub.yaml` の `tmux.session_name` の値に置き換えること
 
 ### 3. 進捗確認
 
 ```bash
 # 各ペインの出力を確認
-tmux capture-pane -t project-hub:backend -p | tail -50
+tmux capture-pane -t SESSION_NAME:all.1 -p | tail -50
 ```
 
 ### 4. 完了処理

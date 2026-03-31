@@ -1,6 +1,6 @@
 # Project Hub
 
-マルチリポジトリプロジェクトを複数のClaude Codeエージェントで協調開発するためのオーケストレーションツール。
+マルチリポジトリプロジェクトを複数のAIエージェント（Claude Code / Codex CLI）で協調開発するためのオーケストレーションツール。
 
 ## 概要
 
@@ -18,7 +18,12 @@
 
 ```bash
 brew install tmux yq
-# Claude Code CLI がインストール済みであること
+
+# エージェントCLI（いずれか一方）
+# Claude Code
+npm install -g @anthropic-ai/claude-code
+# Codex CLI
+npm install -g @openai/codex
 ```
 
 ## インストール
@@ -50,13 +55,15 @@ hb start
 ## コマンド
 
 ```bash
-hb init              # プロジェクト初期化（サブディレクトリ自動検出）
-hb start             # 全エージェント起動
-hb start --dry-run   # 設定確認のみ
-hb send <target> <message>   # エージェントにメッセージ送信
-hb send all "進捗を報告して"  # 全エージェントに送信
-hb status            # 全エージェントの状態確認
-hb status backend    # 特定エージェントの詳細
+hb init                       # プロジェクト初期化（サブディレクトリ自動検出）
+hb start                      # エージェント起動（リポジトリ選択）
+hb start --all                # 全リポジトリ起動（選択スキップ）
+hb start --agent codex        # Codex CLIで起動
+hb start --dry-run            # 設定確認のみ
+hb send <target> <message>    # エージェントにメッセージ送信
+hb send all "進捗を報告して"   # 全エージェントに送信
+hb status                     # 全エージェントの状態確認
+hb status backend             # 特定エージェントの詳細
 ```
 
 ## 自動検出される技術スタック
@@ -77,7 +84,8 @@ hb status backend    # 特定エージェントの詳細
 ```
 my-project/
 ├── hub.yaml              # プロジェクト設定（編集可）
-├── CLAUDE.md            # オーケストレーター用指示
+├── CLAUDE.md            # Claude Code用指示ファイル
+├── AGENTS.md            # Codex CLI用指示ファイル
 ├── hb                   # プロジェクト専用CLIラッパー
 ├── .tasks/
 │   ├── current.md       # タスク管理
@@ -143,6 +151,9 @@ project:
   name: "my-saas"
   description: "SaaSアプリケーション"
 
+agent:
+  cli: "claude"  # "claude" or "codex"
+
 orchestrator:
   role: |
     あなたはプロジェクト全体の設計・計画担当です。
@@ -171,6 +182,31 @@ repos:
 tmux:
   session_name: "my-saas"
 ```
+
+## エージェントCLI切り替え
+
+Claude Code と Codex CLI のどちらでも使えます。
+
+| 用途 | Claude Code | Codex CLI |
+|------|------------|-----------|
+| 通常起動 | `claude` | `codex` |
+| 自動承認 | `claude --dangerously-skip-permissions` | `codex --full-auto` |
+| 指示ファイル | `CLAUDE.md` | `AGENTS.md` |
+
+### 設定方法
+
+**hub.yaml で設定（永続）:**
+```yaml
+agent:
+  cli: "codex"
+```
+
+**コマンドラインでオーバーライド（一時的）:**
+```bash
+hb start --agent codex
+```
+
+コマンドラインの `--agent` フラグは hub.yaml の設定より優先されます。
 
 ## トラブルシューティング
 

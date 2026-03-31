@@ -6,9 +6,10 @@
 #   export PATH="$PATH:/path/to/project-hub/scripts"
 #
 # 使い方:
-#   hb init              # 現在のディレクトリで初期化
-#   hb start             # エージェント起動
-#   hb "メッセージ"      # オーケストレーターに指示
+#   hb init                    # 現在のディレクトリで初期化
+#   hb start                   # エージェント起動
+#   hb start --agent codex     # Codex CLIで起動
+#   hb "メッセージ"            # オーケストレーターに指示
 #
 
 set -e
@@ -38,17 +39,24 @@ show_help() {
     echo "  hb <command>         コマンド実行"
     echo ""
     echo "Commands:"
-    echo "  init              現在のディレクトリで初期化"
-    echo "  start [--dry-run] エージェント起動"
-    echo "  status            全体の状態確認"
-    echo "  log [target]      出力ログ確認"
-    echo "  attach            セッションに接続"
-    echo "  stop              セッション終了"
-    echo "  help              このヘルプ"
+    echo "  init                       現在のディレクトリで初期化"
+    echo "  start                      エージェント起動（リポジトリ選択）"
+    echo "  start --all                全リポジトリ起動（選択スキップ）"
+    echo "  start --agent codex        Codex CLIで起動"
+    echo "  status                     全体の状態確認"
+    echo "  log [target]               出力ログ確認"
+    echo "  attach                     セッションに接続"
+    echo "  stop                       セッション終了"
+    echo "  help                       このヘルプ"
+    echo ""
+    echo "Options:"
+    echo "  --agent <cli>    エージェントCLI指定 (claude|codex)"
+    echo "  --all            全リポジトリ起動（選択スキップ）"
     echo ""
     echo "Examples:"
     echo "  cd my-project && hb init"
     echo "  hb start"
+    echo "  hb start --agent codex"
     echo "  hb 'ユーザー登録機能を設計して'"
     echo "  hb status"
     echo "  hb log"

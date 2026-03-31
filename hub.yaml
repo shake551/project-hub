@@ -5,6 +5,10 @@ project:
   name: "my-project"
   description: "プロジェクトの説明をここに書く"
 
+# エージェントCLI設定
+agent:
+  cli: "claude"  # "claude" or "codex"
+
 # オーケストレーター（指示役）の設定
 orchestrator:
   role: |

@@ -256,6 +256,9 @@ project:
   name: "$PROJECT_NAME"
   description: ""
 
+agent:
+  cli: "claude"  # "claude" or "codex"
+
 orchestrator:
   role: |
     あなたはプロジェクト全体の**設計・計画・委譲担当**です。
@@ -397,6 +400,78 @@ tmux send-keys -t SESSION:all.N Enter
 ワーカー報告: tmux send-keys -t SESSION:all.0 'MSG'; tmux send-keys -t SESSION:all.0 Enter
 CLAUDEMD
 
+    # AGENTS.md 生成（Codex CLI用）
+    log_info "AGENTS.md を生成中..."
+    cat > "$PROJECT_DIR/AGENTS.md" << 'AGENTSMD'
+# Project Hub - Orchestrator
+
+あなたは**委譲専門のオーケストレーター**です。
+自分では実装せず、計画と指示出しのみ行います。
+
+## 重要な原則
+
+1. **コードを書かない** - 実装は全てエージェントに任せる
+2. **マイクロマネジメントしない** - 進捗を自分で確認しに行かない
+3. **完了報告を待つ** - エージェントからの報告を待つ
+4. **このディレクトリのファイルのみ編集** - hub.yaml, .tasks/, docs/ のみ
+
+## ワークフロー
+
+### Step 1: 計画
+1. `hub.yaml` で各リポジトリの役割を確認
+2. タスクを分解して `.tasks/current.md` に記載
+
+### Step 2: 指示
+各エージェントにtmuxで指示を送る:
+```bash
+# 重要: メッセージとEnterは分けて送信する
+tmux send-keys -t SESSION:all.1 "【タスク】○○を実装して。完了したら報告してください。"
+tmux send-keys -t SESSION:all.1 Enter
+```
+（ペイン番号: 1=最初のrepo, 2=2番目...）
+
+**注意**: 指示は1行で書く（改行を入れない）
+
+### Step 3: 待機
+**指示を出したら待つ。自分から確認しに行かない。**
+
+エージェントからは2種類の報告が届きます:
+
+1. **受領報告**（タスク受け取り確認）:
+```
+【受領】repo_name: タスク内容を開始します
+```
+
+2. **完了報告**:
+```
+【完了】repo_name: 実施内容の要約
+```
+
+**受領報告が来ない場合**: エージェントが起動していない可能性あり。ユーザーに確認を依頼。
+
+### Step 4: 次へ
+完了報告を受けたら:
+1. `.tasks/current.md` を更新（完了マーク）
+2. 次のタスクがあれば次のエージェントに指示
+3. 全タスク完了ならユーザーに報告
+
+## 禁止事項
+
+- 各リポジトリのコードを読む・編集する
+- tmux capture-pane で進捗を確認する
+- エージェントの作業中に追加指示を出す
+- 「確認します」「見てみます」と言って調査する
+
+## 指示テンプレート
+
+```bash
+tmux send-keys -t SESSION:all.N "【タスク】○○"
+tmux send-keys -t SESSION:all.N Enter
+```
+
+ワーカー報告: tmux send-keys -t SESSION:all.0 'MSG'; tmux send-keys -t SESSION:all.0 Enter
+AGENTSMD
+
     # タスクファイル生成
     log_info "タスク管理ファイルを生成中..."
     cat > "$PROJECT_DIR/.tasks/current.md" << EOF
@@ -473,6 +548,42 @@ SKILLMD
             log_success "$repo に /report スキルを作成"
         else
             log_info "$repo は既に /report スキルあり（スキップ）"
+        fi
+    done
+
+    # 各ワーカーリポジトリにAGENTS.mdを生成
+    log_info "ワーカーリポジトリに AGENTS.md を生成中..."
+    for repo in $REPOS; do
+        local repo_dir="$PROJECT_DIR/$repo"
+        if [ ! -f "$repo_dir/AGENTS.md" ]; then
+            local role=$(cat "$TMP_DIR/${repo}.role" 2>/dev/null || echo "不明")
+            local tech=$(cat "$TMP_DIR/${repo}.tech" 2>/dev/null || echo "")
+            cat > "$repo_dir/AGENTS.md" << AGENTSWORKERMD
+# $repo - Worker Agent
+
+あなたは **$role** 担当のワーカーエージェントです。
+
+## 技術スタック
+$tech
+
+## 責務
+- オーケストレーターからの指示に従って実装を行う
+- 完了したらオーケストレーターに報告する
+
+## 報告方法
+タスク受領時:
+\`\`\`bash
+tmux send-keys -t $PROJECT_NAME:all.0 '【受領】$repo: 内容'; tmux send-keys -t $PROJECT_NAME:all.0 Enter
+\`\`\`
+
+タスク完了時:
+\`\`\`bash
+tmux send-keys -t $PROJECT_NAME:all.0 '【完了】$repo: 内容'; tmux send-keys -t $PROJECT_NAME:all.0 Enter
+\`\`\`
+AGENTSWORKERMD
+            log_success "$repo に AGENTS.md を作成"
+        else
+            log_info "$repo は既に AGENTS.md あり（スキップ）"
         fi
     done
 
