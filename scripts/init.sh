@@ -629,6 +629,7 @@ show_help() {
     echo ""
     echo "Commands:"
     echo "  start [--dry-run]   エージェント起動"
+    echo "  add [repo]          既存セッションにリポジトリ追加"
     echo "  status              全体の状態確認"
     echo "  log [target]        出力ログ確認 (default: orchestrator)"
     echo "  attach              セッションに接続"
@@ -704,6 +705,10 @@ case "\$1" in
     start)
         shift
         "\$SCRIPT_DIR/start.sh" "\$PROJECT_DIR" "\$@"
+        ;;
+    add)
+        shift
+        "\$SCRIPT_DIR/start.sh" "\$PROJECT_DIR" --add "\$@"
         ;;
     status|s)
         show_status

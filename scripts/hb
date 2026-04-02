@@ -43,6 +43,8 @@ show_help() {
     echo "  start                      エージェント起動（リポジトリ選択）"
     echo "  start --all                全リポジトリ起動（選択スキップ）"
     echo "  start --agent codex        Codex CLIで起動"
+    echo "  add                        既存セッションにリポジトリ追加（TUI選択）"
+    echo "  add <repo>                 既存セッションにリポジトリ追加（直接指定）"
     echo "  status                     全体の状態確認"
     echo "  log [target]               出力ログ確認"
     echo "  attach                     セッションに接続"
@@ -72,6 +74,11 @@ case "$1" in
         PROJECT_ROOT=$(find_project_root) || { echo "hub.yaml が見つかりません。hb init を実行してください"; exit 1; }
         shift
         "$SCRIPT_DIR/start.sh" "$PROJECT_ROOT" "$@"
+        ;;
+    add)
+        PROJECT_ROOT=$(find_project_root) || { echo "hub.yaml が見つかりません。hb init を実行してください"; exit 1; }
+        shift
+        "$SCRIPT_DIR/start.sh" "$PROJECT_ROOT" --add "$@"
         ;;
     status|s)
         PROJECT_ROOT=$(find_project_root) || { echo "hub.yaml が見つかりません"; exit 1; }

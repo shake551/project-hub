@@ -389,10 +389,286 @@ start_tmux_session() {
     echo ""
 }
 
+# 稼働中のリポジトリ一覧を取得（@role ユーザー変数から）
+get_running_repos() {
+    local panes
+    panes=$(tmux list-panes -t "$SESSION_NAME:all" -F '#{@role}' 2>/dev/null) || return 1
+    local running=()
+    while IFS= read -r role; do
+        # "📦 repo_name" から repo_name を抽出
+        if [[ "$role" == 📦* ]]; then
+            local name="${role#📦 }"
+            running+=("$name")
+        fi
+    done <<< "$panes"
+    echo "${running[@]}"
+}
+
+# 未起動リポジトリ選択TUI（デフォルトOFF）
+select_repos_to_add() {
+    local candidates=("$@")
+    local count=${#candidates[@]}
+
+    if [ "$count" -eq 0 ]; then
+        log_warn "追加可能なリポジトリがありません（全て起動済み）"
+        exit 0
+    fi
+
+    if [ "$count" -eq 1 ]; then
+        REPOS_TO_ADD=("${candidates[0]}")
+        log_info "追加リポジトリ: ${REPOS_TO_ADD[*]}"
+        return
+    fi
+
+    # 選択状態（全てOFF）とカーソル位置
+    local selected=()
+    for ((i=0; i<count; i++)); do
+        selected[$i]=0
+    done
+    local cursor=0
+
+    # パスを事前に解決してキャッシュ
+    local paths=()
+    for ((i=0; i<count; i++)); do
+        paths[$i]=$(resolve_repo_path "${candidates[$i]}" 2>/dev/null || echo "?")
+    done
+
+    # 描画関数
+    draw_list() {
+        for ((i=0; i<count; i++)); do
+            local check=" "
+            [ "${selected[$i]}" -eq 1 ] && check="✔"
+
+            local pointer="  "
+            [ "$i" -eq "$cursor" ] && pointer="❯ "
+
+            local color="$NC"
+            [ "$i" -eq "$cursor" ] && color="$BLUE"
+
+            printf "${pointer}${color}[${check}] ${candidates[$i]}${NC}  ${YELLOW}${paths[$i]}${NC}\n"
+        done
+        printf "\n"
+        printf "  ${BLUE}↑↓${NC} 移動  ${BLUE}Space${NC} 選択  ${BLUE}a${NC} 全選択  ${BLUE}Enter${NC} 決定\n"
+    }
+
+    local total_lines=$((count + 2))
+
+    printf "\033[?25l"
+    trap 'printf "\033[?25h"' RETURN
+
+    echo ""
+    echo "=== 追加するリポジトリを選択 ==="
+    echo ""
+    draw_list
+
+    while true; do
+        IFS= read -rsn1 key
+
+        case "$key" in
+            "")
+                break
+                ;;
+            " ")
+                if [ "${selected[$cursor]}" -eq 1 ]; then
+                    selected[$cursor]=0
+                else
+                    selected[$cursor]=1
+                fi
+                ;;
+            a|A)
+                local all_on=1
+                for ((i=0; i<count; i++)); do
+                    [ "${selected[$i]}" -eq 0 ] && all_on=0
+                done
+                local new_val=1
+                [ "$all_on" -eq 1 ] && new_val=0
+                for ((i=0; i<count; i++)); do
+                    selected[$i]=$new_val
+                done
+                ;;
+            $'\x1b')
+                read -rsn1 seq1
+                read -rsn1 seq2
+                case "$seq2" in
+                    A) cursor=$(( (cursor - 1 + count) % count )) ;;
+                    B) cursor=$(( (cursor + 1) % count )) ;;
+                esac
+                ;;
+            j) cursor=$(( (cursor + 1) % count )) ;;
+            k) cursor=$(( (cursor - 1 + count) % count )) ;;
+        esac
+
+        for ((i=0; i<total_lines; i++)); do
+            printf "\033[A\033[2K"
+        done
+        draw_list
+    done
+
+    printf "\033[?25h"
+
+    REPOS_TO_ADD=()
+    for ((i=0; i<count; i++)); do
+        if [ "${selected[$i]}" -eq 1 ]; then
+            REPOS_TO_ADD+=("${candidates[$i]}")
+        fi
+    done
+
+    if [ ${#REPOS_TO_ADD[@]} -eq 0 ]; then
+        log_error "リポジトリが1つも選択されていません"
+        exit 1
+    fi
+
+    echo ""
+    log_info "追加リポジトリ: ${REPOS_TO_ADD[*]}"
+    echo ""
+}
+
+# 既存セッションにリポジトリを追加
+add_to_session() {
+    local add_targets=("$@")
+
+    # セッション存在確認
+    if ! tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
+        log_error "セッション '$SESSION_NAME' が存在しません"
+        echo "hb start で起動してください"
+        exit 1
+    fi
+
+    # エージェントCLI別のコマンドを設定
+    if [ "$AGENT_CLI" = "codex" ]; then
+        WORKER_CMD="codex --full-auto"
+    else
+        WORKER_CMD="claude --dangerously-skip-permissions"
+    fi
+
+    # 稼働中のリポジトリを取得
+    local running_str
+    running_str=$(get_running_repos)
+    local running=($running_str)
+
+    log_info "稼働中: ${running[*]:-なし}"
+
+    # hub.yamlの全repoから稼働中を除外 → 追加候補
+    local candidates=()
+    for repo_name in "${REPOS[@]}"; do
+        local is_running=false
+        for r in "${running[@]}"; do
+            if [ "$repo_name" = "$r" ]; then
+                is_running=true
+                break
+            fi
+        done
+        if [ "$is_running" = false ]; then
+            candidates+=("$repo_name")
+        fi
+    done
+
+    if [ ${#add_targets[@]} -gt 0 ]; then
+        # 直接指定モード: 指定されたrepoをバリデーション
+        REPOS_TO_ADD=()
+        for target in "${add_targets[@]}"; do
+            # hub.yamlに存在するか
+            local found=false
+            for repo_name in "${REPOS[@]}"; do
+                if [ "$target" = "$repo_name" ]; then
+                    found=true
+                    break
+                fi
+            done
+            if [ "$found" = false ]; then
+                log_error "不明なリポジトリ: $target"
+                continue
+            fi
+            # 既に起動中か
+            local is_running=false
+            for r in "${running[@]}"; do
+                if [ "$target" = "$r" ]; then
+                    is_running=true
+                    break
+                fi
+            done
+            if [ "$is_running" = true ]; then
+                log_warn "$target は既に起動中です（スキップ）"
+                continue
+            fi
+            REPOS_TO_ADD+=("$target")
+        done
+
+        if [ ${#REPOS_TO_ADD[@]} -eq 0 ]; then
+            log_error "追加するリポジトリがありません"
+            exit 1
+        fi
+    else
+        # TUI選択モード
+        select_repos_to_add "${candidates[@]}"
+    fi
+
+    # 現在のペイン数を取得（新しいペインのインデックス計算用）
+    local current_pane_count
+    current_pane_count=$(tmux list-panes -t "$SESSION_NAME:all" | wc -l | tr -d ' ')
+
+    log_info "ペインを追加中..."
+
+    local pane_index=$current_pane_count
+    for repo_name in "${REPOS_TO_ADD[@]}"; do
+        local repo_path=$(resolve_repo_path "$repo_name")
+        if [ $? -ne 0 ]; then
+            continue
+        fi
+
+        log_info "エージェント起動: $repo_name ($repo_path) [自動承認]"
+
+        # 既存ワーカーペインの最後を垂直分割
+        local last_pane=$((pane_index - 1))
+        tmux split-window -v -t "$SESSION_NAME:all.$last_pane" -c "$repo_path"
+
+        # @role を設定
+        tmux set-option -p -t "$SESSION_NAME:all.$pane_index" @role "📦 $repo_name"
+
+        # エージェントCLI起動
+        tmux send-keys -t "$SESSION_NAME:all.$pane_index" "$WORKER_CMD" Enter
+
+        sleep 1
+
+        pane_index=$((pane_index + 1))
+    done
+
+    # エージェントCLIの起動を待つ
+    log_info "$AGENT_CLI 起動を待機中..."
+    sleep 5
+
+    # 初期メッセージ送信
+    pane_index=$current_pane_count
+    for repo_name in "${REPOS_TO_ADD[@]}"; do
+        if [ "$AGENT_CLI" = "codex" ]; then
+            local init_msg="${repo_name}担当。報告はtmuxで: tmux send-keys -t ${SESSION_NAME}:all.0 '【受領】${repo_name}: 内容'; tmux send-keys -t ${SESSION_NAME}:all.0 Enter"
+        else
+            local init_msg="${repo_name}担当。報告は /report 受領 または /report 完了 で。"
+        fi
+        tmux send-keys -t "$SESSION_NAME:all.$pane_index" "$init_msg"
+        sleep 0.2
+        tmux send-keys -t "$SESSION_NAME:all.$pane_index" Enter
+        sleep 0.5
+        pane_index=$((pane_index + 1))
+    done
+
+    log_success "リポジトリを追加しました"
+    echo ""
+    echo "=== 追加されたペイン ==="
+    pane_index=$current_pane_count
+    for repo_name in "${REPOS_TO_ADD[@]}"; do
+        echo "  $pane_index: $repo_name"
+        pane_index=$((pane_index + 1))
+    done
+    echo ""
+}
+
 # メイン
 main() {
     local dry_run=false
     local skip_select=false
+    local add_mode=false
+    local add_targets=()
 
     # 引数解析
     while [ $# -gt 0 ]; do
@@ -403,6 +679,9 @@ main() {
             --all)
                 skip_select=true
                 ;;
+            --add)
+                add_mode=true
+                ;;
             --agent)
                 shift
                 AGENT_CLI="$1"
@@ -412,7 +691,11 @@ main() {
                 fi
                 ;;
             *)
-                # 位置引数（ディレクトリ指定）は既に処理済み
+                # --add モード中なら位置引数はリポジトリ名
+                if [ "$add_mode" = true ] && [ ! -d "$1" ]; then
+                    add_targets+=("$1")
+                fi
+                # ディレクトリ引数は既に処理済み
                 ;;
         esac
         shift
@@ -445,6 +728,12 @@ main() {
             echo "  - $repo_name: $repo_path"
         done
         exit 0
+    fi
+
+    # --add モード
+    if [ "$add_mode" = true ]; then
+        add_to_session "${add_targets[@]}"
+        return
     fi
 
     if [ "$skip_select" = false ]; then

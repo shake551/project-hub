@@ -60,6 +60,8 @@ hb start                      # エージェント起動（リポジトリ選択
 hb start --all                # 全リポジトリ起動（選択スキップ）
 hb start --agent codex        # Codex CLIで起動
 hb start --dry-run            # 設定確認のみ
+hb add                        # 既存セッションにリポジトリ追加（TUI選択）
+hb add <repo>                 # 既存セッションにリポジトリ追加（直接指定）
 hb send <target> <message>    # エージェントにメッセージ送信
 hb send all "進捗を報告して"   # 全エージェントに送信
 hb status                     # 全エージェントの状態確認
