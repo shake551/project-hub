@@ -379,14 +379,21 @@ start_tmux_session() {
     echo "=== ペイン配置 ==="
     echo "  0: orchestrator (指示役)"
     local pane_num=1
+    local pane_map="現在のペイン配置: "
     for repo_name in "${REPOS[@]}"; do
         echo "  $pane_num: $repo_name"
+        pane_map="${pane_map}${pane_num}=${repo_name} "
         pane_num=$((pane_num + 1))
     done
     echo ""
     echo "セッションにアタッチ: tmux attach -t $SESSION_NAME"
     echo "ペイン切り替え: Ctrl+B → q (番号表示) → 番号キー"
     echo ""
+
+    # オーケストレーターにペイン配置を通知
+    tmux send-keys -t "$SESSION_NAME:all.0" "${pane_map}。指示は tmux send-keys -t ${SESSION_NAME}:all.N で送信。"
+    sleep 0.2
+    tmux send-keys -t "$SESSION_NAME:all.0" Enter
 }
 
 # 稼働中のリポジトリ一覧を取得（@role ユーザー変数から）
@@ -655,12 +662,19 @@ add_to_session() {
     log_success "リポジトリを追加しました"
     echo ""
     echo "=== 追加されたペイン ==="
+    local add_map="ペイン追加: "
     pane_index=$current_pane_count
     for repo_name in "${REPOS_TO_ADD[@]}"; do
         echo "  $pane_index: $repo_name"
+        add_map="${add_map}${pane_index}=${repo_name} "
         pane_index=$((pane_index + 1))
     done
     echo ""
+
+    # オーケストレーターにペイン追加を通知
+    tmux send-keys -t "$SESSION_NAME:all.0" "${add_map}。指示は tmux send-keys -t ${SESSION_NAME}:all.N で送信。"
+    sleep 0.2
+    tmux send-keys -t "$SESSION_NAME:all.0" Enter
 }
 
 # メイン
