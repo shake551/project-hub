@@ -604,18 +604,19 @@ SESSION_NAME=\$(yq '.tmux.session_name // "project-hub"' "\$PROJECT_DIR/hub.yaml
 
 get_pane_index() {
     local target="\$1"
+    local search_role
     if [ "\$target" = "orchestrator" ]; then
-        echo "0"
-        return
+        search_role="🎯 orchestrator"
+    else
+        search_role="📦 \$target"
     fi
-    local repos=\$(yq '.repos | keys | .[]' "\$PROJECT_DIR/hub.yaml" 2>/dev/null)
-    local index=1
-    for repo in \$repos; do
-        if [ "\$repo" = "\$target" ]; then
-            echo "\$index"
-            return
+    tmux list-panes -t "\$SESSION_NAME:all" -F '#{pane_index} #{@role}' 2>/dev/null | while IFS= read -r line; do
+        local idx="\${line%% *}"
+        local role="\${line#* }"
+        if [ "\$role" = "\$search_role" ]; then
+            echo "\$idx"
+            return 0
         fi
-        index=\$((index + 1))
     done
     echo "-1"
 }
@@ -672,16 +673,13 @@ show_status() {
     fi
     echo "=== Project Hub Status ==="
     echo ""
-    echo "orchestrator [pane 0]:"
-    tmux capture-pane -t "\$SESSION_NAME:all.0" -p | tail -5 | sed 's/^/  /'
-    echo ""
-    local repos=\$(yq '.repos | keys | .[]' "\$PROJECT_DIR/hub.yaml" 2>/dev/null)
-    local pane=1
-    for repo in \$repos; do
-        echo "\$repo [pane \$pane]:"
-        tmux capture-pane -t "\$SESSION_NAME:all.\$pane" -p 2>/dev/null | tail -5 | sed 's/^/  /'
+    tmux list-panes -t "\$SESSION_NAME:all" -F '#{pane_index} #{@role}' 2>/dev/null | while IFS= read -r line; do
+        local idx="\${line%% *}"
+        local role="\${line#* }"
+        [ -z "\$role" ] && role="unknown"
+        echo "\$role [pane \$idx]:"
+        tmux capture-pane -t "\$SESSION_NAME:all.\$idx" -p 2>/dev/null | tail -5 | sed 's/^/  /'
         echo ""
-        pane=\$((pane + 1))
     done
 }
 

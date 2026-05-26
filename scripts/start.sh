@@ -290,23 +290,33 @@ select_repos() {
 }
 
 # tmuxセッション起動
+# レイアウト: 左=orchestrator(全高), 右=workerを複数列で縦積み
+#   端末高さに応じて1列あたりの最大行数を決め、溢れたら次の列へ
+#
+#   例(端末高50行, max_per_col=6, 16ワーカー):
+#   | orch | w1  | w7  | w13 |
+#   |      | w2  | w8  | w14 |
+#   |      | w3  | w9  | w15 |
+#   |      | w4  | w10 | w16 |
+#   |      | w5  | w11 |     |
+#   |      | w6  | w12 |     |
 start_tmux_session() {
-    # 既存セッションがあれば終了
     if tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
         log_warn "既存のセッション '$SESSION_NAME' を終了します"
         tmux kill-session -t "$SESSION_NAME"
     fi
 
-    log_info "tmuxセッションを作成: $SESSION_NAME"
+    # 実際の端末サイズを取得（デタッチセッションはデフォルト80x24になるため必須）
+    local term_width term_height
+    term_width=$(tput cols 2>/dev/null || echo 220)
+    term_height=$(tput lines 2>/dev/null || echo 50)
 
-    # メインウィンドウを作成（全ペイン表示用）
-    tmux new-session -d -s "$SESSION_NAME" -n "all" -c "$HUB_DIR"
-
-    # ペインボーダーにタイトルを表示する設定
+    log_info "tmuxセッションを作成: $SESSION_NAME (${term_width}×${term_height})"
+    tmux new-session -d -s "$SESSION_NAME" -n "all" -c "$HUB_DIR" \
+        -x "$term_width" -y "$term_height"
     tmux set-option -t "$SESSION_NAME" pane-border-status top
     tmux set-option -t "$SESSION_NAME" pane-border-format " #[fg=cyan,bold]#{pane_index}#[default] #{@role} "
 
-    # エージェントCLI別のコマンドを設定
     if [ "$AGENT_CLI" = "codex" ]; then
         ORCHESTRATOR_CMD="codex"
         WORKER_CMD="codex --full-auto"
@@ -315,78 +325,143 @@ start_tmux_session() {
         WORKER_CMD="claude --dangerously-skip-permissions"
     fi
 
-    # オーケストレーター用のペイン（最初のペイン）- 許可プロンプトあり
+    # orch の pane_id を取得（インデックスは後で変化するが pane_id は永続）
+    local orch_id
+    orch_id=$(tmux display-message -p -t "$SESSION_NAME:all.0" '#{pane_id}')
     log_info "エージェント起動: orchestrator ($HUB_DIR) [許可プロンプトあり] (CLI: $AGENT_CLI)"
-    tmux set-option -p -t "$SESSION_NAME:all.0" @role "🎯 orchestrator"
-    tmux send-keys -t "$SESSION_NAME:all" "$ORCHESTRATOR_CMD" Enter
+    tmux set-option -p -t "${orch_id}" @role "🎯 orchestrator"
+    tmux send-keys -t "${orch_id}" "$ORCHESTRATOR_CMD" Enter
 
-    # 各リポジトリ用のペインを作成 - 許可プロンプトなし（自動承認）
-    # レイアウト: 左=orchestrator(50%), 右=workers(縦積み)
-    local pane_count=1
-    for repo_name in "${REPOS[@]}"; do
-        local repo_path=$(resolve_repo_path "$repo_name")
-        if [ $? -ne 0 ]; then
-            continue
-        fi
+    # 端末サイズから列数と行数を計算
+    local worker_count=${#REPOS[@]}
+    local min_pane_height=4   # ボーダー込み最小高さ（コンテンツ3行）
+    local min_col_width=12    # 最小列幅
+    local max_per_col=$(( (term_height - 1) / min_pane_height ))
+    [ "$max_per_col" -lt 1 ] && max_per_col=1
+    local num_cols=$(( (worker_count + max_per_col - 1) / max_per_col ))
 
-        log_info "エージェント起動: $repo_name ($repo_path) [自動承認]"
+    # 幅制約: 全列（orch+worker列）が min_col_width 以上になるよう列数を制限
+    local max_cols_by_width=$(( (term_width - min_col_width) / (min_col_width + 1) ))
+    [ "$max_cols_by_width" -lt 1 ] && max_cols_by_width=1
+    if [ "$num_cols" -gt "$max_cols_by_width" ]; then
+        num_cols=$max_cols_by_width
+        max_per_col=$(( (worker_count + num_cols - 1) / num_cols ))
+    fi
 
-        if [ $pane_count -eq 1 ]; then
-            # 最初のワーカー: orchestratorの右に水平分割
-            tmux split-window -h -t "$SESSION_NAME:all.0" -c "$repo_path"
-        else
-            # 2番目以降: 直前のワーカーペインを垂直分割
-            local prev_pane=$((pane_count - 1))
-            tmux split-window -v -t "$SESSION_NAME:all.$prev_pane" -c "$repo_path"
-        fi
+    log_info "レイアウト: ${num_cols}列 × 最大${max_per_col}行/列 (端末: ${term_width}×${term_height})"
 
-        # ペインの役割を設定（ユーザー変数として保存）
-        tmux set-option -p -t "$SESSION_NAME:all.$pane_count" @role "📦 $repo_name"
+    # 幅計算: orch が 1/(num_cols+1) 程度、各 worker 列が均等
+    local orch_width=$(( term_width / (num_cols + 1) ))
+    [ "$orch_width" -lt "$min_col_width" ] && orch_width=$min_col_width
+    local total_worker_width=$(( term_width - orch_width - 1 ))
+    local worker_col_width=$(( total_worker_width / num_cols ))
+    [ "$worker_col_width" -lt "$min_col_width" ] && worker_col_width=$min_col_width
 
-        # エージェントCLI起動
-        tmux send-keys -t "$SESSION_NAME:all.$pane_count" "$WORKER_CMD" Enter
+    log_info "幅配分: orch=${orch_width}列, worker列=${worker_col_width}列×${num_cols}"
 
-        # 各エージェント起動間に少し待つ
-        sleep 1
+    # ステップ1: 全カラムの先頭ペインを -h で作成（pane_id で追跡）
+    # pane_id は縦分割でペインが追加されても変化しない永続ID
+    # col=k の new_col_width = total_worker_width - k*(worker_col_width+1)
+    #   col=0 → 全ワーカー幅を orch から分離
+    #   col=k → 前カラムを worker_col_width に切り離し、残りを新カラムへ
+    local col_top_ids=()
+    local prev_h_id="${orch_id}"  # 次に水平分割するペインの pane_id
 
-        pane_count=$((pane_count + 1))
+    for ((col=0; col<num_cols; col++)); do
+        local first_repo_idx=$(( col * max_per_col ))
+        local first_repo_path
+        first_repo_path=$(resolve_repo_path "${REPOS[$first_repo_idx]}") || continue
+        local new_col_width=$(( total_worker_width - col * (worker_col_width + 1) ))
+        [ "$new_col_width" -lt "$min_col_width" ] && new_col_width=$min_col_width
+        local new_id
+        new_id=$(tmux split-window -h -l "$new_col_width" \
+            -t "${prev_h_id}" \
+            -c "$first_repo_path" -P -F '#{pane_id}')
+        col_top_ids[$col]=$new_id
+        prev_h_id=$new_id
     done
 
-    # オーケストレーターペインを選択状態に
-    tmux select-pane -t "$SESSION_NAME:all.0"
+    # ステップ2: 各カラムにワーカーを -v で縦積み（pane_id で安定参照）
+    # pane_index はペイン挿入で変化するが pane_id は変化しないため必ず正しいペインを指す
+    local worker_panes=()
+    local worker_names=()
 
-    # エージェントCLIの起動を待つ
+    for ((col=0; col<num_cols; col++)); do
+        local col_top_id=${col_top_ids[$col]}
+        [ -z "$col_top_id" ] && continue
+        local last_v_id=$col_top_id
+
+        local col_start=$(( col * max_per_col ))
+        local col_end=$(( col_start + max_per_col ))
+        [ "$col_end" -gt "$worker_count" ] && col_end=$worker_count
+        local workers_this_col=$(( col_end - col_start ))
+
+        for ((row=0; row<workers_this_col; row++)); do
+            local repo_idx=$(( col_start + row ))
+            local repo_name="${REPOS[$repo_idx]}"
+            local repo_path
+            repo_path=$(resolve_repo_path "$repo_name") || continue
+
+            local target_id
+            if [ "$row" -eq 0 ]; then
+                target_id=$col_top_id
+            else
+                local new_height=$(( term_height * (workers_this_col - row) / workers_this_col ))
+                [ "$new_height" -lt 2 ] && new_height=2
+                target_id=$(tmux split-window -v -l "$new_height" \
+                    -t "${last_v_id}" \
+                    -c "$repo_path" -P -F '#{pane_id}')
+                last_v_id=$target_id
+            fi
+
+            log_info "エージェント起動: $repo_name [${target_id}] [自動承認]"
+            tmux set-option -p -t "${target_id}" @role "📦 $repo_name"
+            tmux send-keys -t "${target_id}" "$WORKER_CMD" Enter
+
+            worker_panes+=("$target_id")
+            worker_names+=("$repo_name")
+
+            sleep 1
+        done
+    done
+
+    tmux select-pane -t "${orch_id}"
+
     log_info "$AGENT_CLI 起動を待機中..."
     sleep 5
 
-    pane_count=1
-    for repo_name in "${REPOS[@]}"; do
-        # CLI別の初期メッセージ
+    for ((i=0; i<${#worker_panes[@]}; i++)); do
+        local target_id=${worker_panes[$i]}
+        local repo_name=${worker_names[$i]}
+        local init_msg
         if [ "$AGENT_CLI" = "codex" ]; then
-            local init_msg="${repo_name}担当。報告はtmuxで: tmux send-keys -t ${SESSION_NAME}:all.0 '【受領】${repo_name}: 内容'; tmux send-keys -t ${SESSION_NAME}:all.0 Enter"
+            init_msg="${repo_name}担当。報告はtmuxで: tmux send-keys -t ${SESSION_NAME}:all.0 '【受領】${repo_name}: 内容'; tmux send-keys -t ${SESSION_NAME}:all.0 Enter"
         else
-            local init_msg="${repo_name}担当。報告は /report 受領 または /report 完了 で。"
+            init_msg="${repo_name}担当。報告は /report 受領 または /report 完了 で。"
         fi
-        tmux send-keys -t "$SESSION_NAME:all.$pane_count" "$init_msg"
+        tmux send-keys -t "${target_id}" "$init_msg"
         sleep 0.2
-        tmux send-keys -t "$SESSION_NAME:all.$pane_count" Enter
+        tmux send-keys -t "${target_id}" Enter
         sleep 0.5
-        pane_count=$((pane_count + 1))
     done
 
     log_success "全エージェントを起動しました"
     echo ""
     echo "=== ペイン配置 ==="
-    echo "  0: orchestrator (指示役)"
-    local pane_num=1
-    for repo_name in "${REPOS[@]}"; do
-        echo "  $pane_num: $repo_name"
-        pane_num=$((pane_num + 1))
+    echo "  ${orch_id}: orchestrator (指示役)"
+    local pane_map="現在のペイン配置: "
+    for ((i=0; i<${#worker_panes[@]}; i++)); do
+        echo "  ${worker_panes[$i]}: ${worker_names[$i]}"
+        pane_map="${pane_map}${worker_panes[$i]}=${worker_names[$i]} "
     done
     echo ""
     echo "セッションにアタッチ: tmux attach -t $SESSION_NAME"
     echo "ペイン切り替え: Ctrl+B → q (番号表示) → 番号キー"
     echo ""
+
+    tmux send-keys -t "${orch_id}" "${pane_map}。指示は tmux send-keys -t SESSION:all.%ID で送信。"
+    sleep 0.2
+    tmux send-keys -t "$SESSION_NAME:all.0" Enter
 }
 
 # 稼働中のリポジトリ一覧を取得（@role ユーザー変数から）
@@ -603,34 +678,80 @@ add_to_session() {
         select_repos_to_add "${candidates[@]}"
     fi
 
-    # 現在のペイン数を取得（新しいペインのインデックス計算用）
-    local current_pane_count
-    current_pane_count=$(tmux list-panes -t "$SESSION_NAME:all" | wc -l | tr -d ' ')
-
     log_info "ペインを追加中..."
 
-    local pane_index=$current_pane_count
+    # 端末高さから1列あたりの最大行数を計算
+    local term_height
+    term_height=$(tmux display-message -p -t "$SESSION_NAME:all" '#{window_height}')
+    local min_pane_height=8
+    local max_per_col=$(( (term_height - 1) / min_pane_height ))
+    [ "$max_per_col" -lt 1 ] && max_per_col=1
+
+    # 現在の最右端・最下端のワーカーペインを探す（追加の起点）
+    # pane_left が最大 → 最右カラム、その中で pane_top が最大 → 最下ペイン
+    local last_worker_pane
+    last_worker_pane=$(tmux list-panes -t "$SESSION_NAME:all" \
+        -F '#{pane_index} #{pane_left} #{pane_top} #{@role}' | \
+        awk '$4 != "" && $4 != "🎯" {print $2, $3, $1}' | \
+        sort -k1,1n -k2,2n | tail -1 | awk '{print $3}')
+
+    # ワーカーが1つもない場合はorchを起点に
+    [ -z "$last_worker_pane" ] && last_worker_pane=0
+
+    # 最右カラムに何行入っているか数える（新カラムが必要か判断）
+    local rightmost_left
+    rightmost_left=$(tmux list-panes -t "$SESSION_NAME:all" \
+        -F '#{pane_left} #{@role}' | \
+        awk '$2 != "" && $2 != "🎯" {print $1}' | \
+        sort -n | tail -1)
+    local panes_in_rightmost_col=0
+    if [ -n "$rightmost_left" ]; then
+        panes_in_rightmost_col=$(tmux list-panes -t "$SESSION_NAME:all" \
+            -F '#{pane_left} #{@role}' | \
+            awk -v col="$rightmost_left" '$1==col && $2 != "" && $2 != "🎯" {count++} END {print count+0}')
+    fi
+
+    local added_panes=()
+    local added_names=()
+
     for repo_name in "${REPOS_TO_ADD[@]}"; do
-        local repo_path=$(resolve_repo_path "$repo_name")
-        if [ $? -ne 0 ]; then
-            continue
-        fi
+        local repo_path
+        repo_path=$(resolve_repo_path "$repo_name") || continue
 
         log_info "エージェント起動: $repo_name ($repo_path) [自動承認]"
 
-        # 既存ワーカーペインの最後を垂直分割
-        local last_pane=$((pane_index - 1))
-        tmux split-window -v -t "$SESSION_NAME:all.$last_pane" -c "$repo_path"
+        local new_pane
+        if [ "$panes_in_rightmost_col" -lt "$max_per_col" ]; then
+            # 現在のカラムに空きあり → 縦分割
+            new_pane=$(tmux split-window -v \
+                -t "$SESSION_NAME:all.$last_worker_pane" \
+                -c "$repo_path" -P -F '#{pane_index}' 2>/dev/null)
+        fi
 
-        # @role を設定
-        tmux set-option -p -t "$SESSION_NAME:all.$pane_index" @role "📦 $repo_name"
+        if [ -z "$new_pane" ]; then
+            # スペース不足 or カラム満杯 → 新カラムを横分割で作成
+            # orchestratorペイン(0)は常に全高なので、そこから -h で新カラムを作る
+            # ただし既存カラムの右側に挿入されるよう last_worker_pane から -h を試みる
+            new_pane=$(tmux split-window -h \
+                -t "$SESSION_NAME:all.$last_worker_pane" \
+                -c "$repo_path" -P -F '#{pane_index}' 2>/dev/null)
+            panes_in_rightmost_col=0
+        fi
 
-        # エージェントCLI起動
-        tmux send-keys -t "$SESSION_NAME:all.$pane_index" "$WORKER_CMD" Enter
+        if [ -z "$new_pane" ]; then
+            log_error "ペインの追加に失敗: $repo_name (スペース不足)"
+            continue
+        fi
+
+        tmux set-option -p -t "$SESSION_NAME:all.$new_pane" @role "📦 $repo_name"
+        tmux send-keys -t "$SESSION_NAME:all.$new_pane" "$WORKER_CMD" Enter
+
+        added_panes+=("$new_pane")
+        added_names+=("$repo_name")
+        last_worker_pane=$new_pane
+        panes_in_rightmost_col=$(( panes_in_rightmost_col + 1 ))
 
         sleep 1
-
-        pane_index=$((pane_index + 1))
     done
 
     # エージェントCLIの起動を待つ
@@ -638,29 +759,34 @@ add_to_session() {
     sleep 5
 
     # 初期メッセージ送信
-    pane_index=$current_pane_count
-    for repo_name in "${REPOS_TO_ADD[@]}"; do
+    for ((i=0; i<${#added_panes[@]}; i++)); do
+        local target_pane=${added_panes[$i]}
+        local repo_name=${added_names[$i]}
+        local init_msg
         if [ "$AGENT_CLI" = "codex" ]; then
-            local init_msg="${repo_name}担当。報告はtmuxで: tmux send-keys -t ${SESSION_NAME}:all.0 '【受領】${repo_name}: 内容'; tmux send-keys -t ${SESSION_NAME}:all.0 Enter"
+            init_msg="${repo_name}担当。報告はtmuxで: tmux send-keys -t ${SESSION_NAME}:all.0 '【受領】${repo_name}: 内容'; tmux send-keys -t ${SESSION_NAME}:all.0 Enter"
         else
-            local init_msg="${repo_name}担当。報告は /report 受領 または /report 完了 で。"
+            init_msg="${repo_name}担当。報告は /report 受領 または /report 完了 で。"
         fi
-        tmux send-keys -t "$SESSION_NAME:all.$pane_index" "$init_msg"
+        tmux send-keys -t "$SESSION_NAME:all.$target_pane" "$init_msg"
         sleep 0.2
-        tmux send-keys -t "$SESSION_NAME:all.$pane_index" Enter
+        tmux send-keys -t "$SESSION_NAME:all.$target_pane" Enter
         sleep 0.5
-        pane_index=$((pane_index + 1))
     done
 
     log_success "リポジトリを追加しました"
     echo ""
     echo "=== 追加されたペイン ==="
-    pane_index=$current_pane_count
-    for repo_name in "${REPOS_TO_ADD[@]}"; do
-        echo "  $pane_index: $repo_name"
-        pane_index=$((pane_index + 1))
+    local add_map="ペイン追加: "
+    for ((i=0; i<${#added_panes[@]}; i++)); do
+        echo "  ${added_panes[$i]}: ${added_names[$i]}"
+        add_map="${add_map}${added_panes[$i]}=${added_names[$i]} "
     done
     echo ""
+
+    tmux send-keys -t "$SESSION_NAME:all.0" "${add_map}。指示は tmux send-keys -t ${SESSION_NAME}:all.N で送信。"
+    sleep 0.2
+    tmux send-keys -t "$SESSION_NAME:all.0" Enter
 }
 
 # メイン
